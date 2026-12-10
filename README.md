@@ -26,23 +26,42 @@
 - 数量约定：文件名 `<编号>x<数量>.stl` 取后缀为根数；**数量 0 的构件跳过不排**；
   立放件（长轴=Z）自动放平；packer 拒绝的超尺寸件如实上报（不静默丢弃）
 
-## 注册（已做）
+## 注册到 DSH（示例）
 
-`~/.dsh/profiles/web/cordis.patch.yml` 追加了 `mcp-print-nest` 条目
-（`@deepseek-ai/dsh-mcp-client`，stdio，command = 本目录 `.venv/bin/python server.py`）。
+在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 追加条目（路径换成本机绝对路径）：
+
+```yaml
+- insert:
+    id: mcp-print-nest
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: print-nest
+      transport: stdio
+      command: /path/to/print-nest-mcp/.venv/bin/python
+      args: ['/path/to/print-nest-mcp/server.py']
+      cwd: /path/to/print-nest-mcp
+      toolCallTimeoutMs: 600000
+```
+
 **重启 dsh / 新开会话后工具生效。**
 
-## 铁塔项目实例
+## 调用实例
 
 ```python
 nest_library(
-    root="/Users/xianghaojing/Desktop/500kV双回路直线塔Z1/铁塔总文件",
+    root="/path/to/模型库/铁塔总文件",      # 每个子文件夹一节, 各出一个 3MF
     bed_size=[400, 400], margin=10, spacing=5,
-    skip_folders=["6"],
-    settings_3mf=".../铁塔总文件/11/11号图纸打印12.5.3mf",
-    output_dir=".../排版文件",
+    skip_folders=[],                        # 跳过有问题的文件夹, 如 ["6"]
+    settings_3mf="/path/to/参考打印工程.3mf",  # 继承其切片配置
+    output_dir="/path/to/排版输出",
+    label_mode="engrave",                   # 阴刻文件名编号; "emboss" 阳刻; "" 不加
 )
 ```
 
-依赖：`mcp<2`、platenest、trimesh、numpy、opencv-python-headless、shapely、
-mapbox_earcut、scipy、networkx、openpyxl（`.venv` 已装）。
+## 依赖与许可
+
+本项目代码以 **MIT** 发布（见 LICENSE）；第三方依赖保留各自许可：
+platenest（AGPL-3.0，排版内核）、trimesh（MIT）、manifold3d（Apache-2.0）、
+fontTools（MIT 风格）、shapely（BSD-3）、mapbox_earcut（MIT）、
+opencv-python-headless（Apache-2.0）、numpy/scipy/networkx（BSD）、openpyxl（MIT）。
+运行环境：Python ≥3.10，`mcp<2`。
