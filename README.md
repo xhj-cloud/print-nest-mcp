@@ -26,7 +26,20 @@
 - 数量约定：文件名 `<编号>x<数量>.stl` 取后缀为根数；**数量 0 的构件跳过不排**；
   立放件（长轴=Z）自动放平；packer 拒绝的超尺寸件如实上报（不静默丢弃）
 
-## 注册到 DSH（示例）
+## DSH 插件安装（推荐）
+
+clone 本仓后一键安装（自动把本机绝对路径填进补丁层并装进 profile）：
+
+```sh
+./dsh/install.sh            # 默认装到 web profile; 或 ./dsh/install.sh desktop
+```
+
+安装的是 `dsh-print-nest` bundle：一个 cordis 补丁层，经 `@deepseek-ai/dsh-mcp-client`
+以 stdio 拉起本仓 `.venv` 里的 `server.py`（模板见 `dsh/cordis.patch.yml.template`，
+生成的 `dsh/cordis.patch.yml` 已 gitignore）。装完**重启 dsh / 新开会话**工具生效。
+卸载：`dsh plugin --profile web remove dsh-print-nest`。
+
+## 注册到 DSH（手动示例）
 
 在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 追加条目（路径换成本机绝对路径）：
 

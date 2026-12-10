@@ -1,0 +1,15 @@
+{
+  "name": "dsh-print-nest",
+  "version": "0.1.0",
+  "description": "3D 打印自动排版 MCP 服务器接入 DSH：nest_library / nest_stls / inspect_stl（platenest 内核），按子文件夹分节排版、多板自动扩展、Creality/Bambu 3MF 输出、阴刻/阳刻文件名编号标识字。",
+  "type": "module",
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.1-rc.2"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}

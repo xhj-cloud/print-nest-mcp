@@ -1,0 +1,21 @@
+# dsh-print-nest 插件补丁层模板（install.sh 会把 __REPO_DIR__ 生成本机绝对路径后
+# 写出 cordis.patch.yml 并用 dsh plugin add 安装）。
+#
+# 工具（来自 @deepseek-ai/dsh-mcp-client, stdio 拉起本仓 .venv 里的 server.py）：
+#   nest_library  按子文件夹分节排版, 每节一个 3MF, 排不下自动多板
+#   nest_stls     指定一组 STL 排进单个 3MF
+#   inspect_stl   单件体检: 水密/尺寸/三角面/体积
+# 可选 label_mode=emboss/engrave 给零件刻文件名编号标识字。
+#
+# 依赖：本仓 .venv（mcp<2、platenest、trimesh、manifold3d、fontTools 等）。
+- insert:
+    - id: mcp-print-nest
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: print-nest
+        transport: stdio
+        command: __REPO_DIR__/.venv/bin/python
+        args: [ '__REPO_DIR__/server.py' ]
+        cwd: __REPO_DIR__
+        # 排版+刻字整库跑一轮可达数分钟, 给足超时
+        toolCallTimeoutMs: 600000
