@@ -11,6 +11,9 @@
                  切片配置模板（从现有 Creality/Bambu 3MF 工程提取）；
                  每板输出预览 PNG；数量为 0 的构件跳过不排。
   nest_stls      把指定的一组 STL 排进单个 3MF（多板）。
+  make_runner_plates  流道板件生成器：数量≥2 的相同小件 → 高达板件式整板
+                  （矩形边框 + 水口连接 + 左下角编号舌板阴刻编号），再把板件
+                  排进 3MF（多床自动扩展）；数量=1 的构件跳过并记录。
   inspect_stl    单个 STL 几何体检：水密 / 尺寸 / 三角面 / 体积 / 包围盒。
 
 数量约定：文件名含 <编号>x<数量>.stl（如 1101x1.stl、911x4.stl）时数量取
@@ -234,6 +237,66 @@ def inspect_stl_impl(path):
             f"包围盒={np.round(m.bounds, 1).tolist()}")
 
 
+def make_runner_plates_impl(files, out_3mf="plates.3mf", bed_size=DEFAULT_BED, margin=10.0,
+                            spacing=5.0, max_height=400.0, settings_3mf="", qty_overrides=None,
+                            frame_w=4.0, frame_h=2.0, pad=3.0, gap=4.0, gate_w=1.5, gate_h=1.5,
+                            num_depth=0.4, bed_limit=375.0, preview_dir="",
+                            application="Creality_Print V7.3.3.6461 Release"):
+    from platenest import Options, Part, Zone, pack
+    from plate_gen import build_kind_plates, kind_id_of
+
+    bed = (float(bed_size[0]), float(bed_size[1]))
+    settings, extra = _settings_from_3mf(settings_3mf)
+    qo = dict(qty_overrides or {})
+    pparams = dict(frame_w=frame_w, frame_h=frame_h, pad=pad, gap=gap, gate_w=gate_w,
+                   gate_h=gate_h, num_depth=num_depth, bed_limit=bed_limit)
+    parts, skipped, failed, manifest = [], [], [], []
+    for path in files:
+        base = os.path.basename(path)
+        if not os.path.exists(path):
+            failed.append((base, "文件缺失")); continue
+        qty = int(qo.get(kind_id_of(path), _qty_of(path)))
+        if qty < 2:
+            skipped.append((base, qty)); continue
+        try:
+            m = _prep_mesh(path)
+            r = build_kind_plates(m, qty, kind_id_of(path), pparams)
+        except Exception as e:  # noqa: BLE001
+            failed.append((base, f"{type(e).__name__}: {e}")); continue
+        for mm, meta, n in zip(r["meshes"], r["metas"], r["n_each"]):
+            name = f"{meta['text']}_板{meta['count']}件"
+            parts.append(Part(mm.vertices, mm.faces, quantity=int(n), name=name))
+            manifest.append(dict(member=kind_id_of(path), file=base, qty=qty,
+                                 每板件数=meta["count"], 板数=n,
+                                 板尺寸=[round(float(x), 1) for x in mm.extents],
+                                 水密=bool(mm.is_watertight)))
+    if not parts:
+        return f"无可做板件的构件(数量≥2): 跳过{skipped} 失败{failed}"
+    allowed = []
+    if margin > 0:
+        allowed = [[(margin, margin), (bed[0] - margin, margin),
+                    (bed[0] - margin, bed[1] - margin), (margin, bed[1] - margin)]]
+    zone = Zone(width=bed[0], depth=bed[1], allowed=allowed, max_height=max_height)
+    opts = Options(spacing=spacing, rotations=(0.0, 90.0, 180.0, 270.0), centre=True)
+    result = pack(parts, zone, opts)
+    for rej in getattr(result, "rejected", ()) or ():
+        name = parts[rej.part].name if 0 <= rej.part < len(parts) else f"part{rej.part}"
+        failed.append((name, rej.reason))
+    n_inst = _write_3mf(result, parts, bed, out_3mf, "流道板件排版", settings, extra, application)
+    prev = _previews(result, parts, zone, opts, bed,
+                     preview_dir or os.path.join(os.path.dirname(os.path.abspath(out_3mf)), "预览"),
+                     os.path.splitext(os.path.basename(out_3mf))[0])
+    jp = os.path.join(os.path.dirname(os.path.abspath(out_3mf)) or ".", "plates_manifest.json")
+    with open(jp, "w") as f:
+        json.dump(dict(plates=manifest, skipped_qty1=skipped, failed=failed), f,
+                  ensure_ascii=False, indent=1)
+    n_kind = len({m["member"] for m in manifest})
+    n_root = sum(m["qty"] for m in manifest)
+    return (f"板件{n_kind}种/{n_root}根 -> {result.plate_count}床, {n_inst}板实例, "
+            f"利用率{_occ_ratio(result, parts, bed):.1f}% -> {out_3mf}\n"
+            f"跳过(数量=1): {skipped}\n失败: {failed}\n清单: {jp}\n预览: {prev}")
+
+
 # ---------------- MCP 工具注册 ----------------
 
 
@@ -271,6 +334,27 @@ def nest_stls(files: list[str], bed_size: list[float] = [400.0, 400.0], margin: 
 def inspect_stl(path: str) -> str:
     """检查单个 STL：三角面数、是否水密、尺寸、体积、包围盒。"""
     return inspect_stl_impl(path)
+
+
+@mcp.tool()
+def make_runner_plates(files: list[str], out_3mf: str = "plates.3mf",
+                       bed_size: list[float] = [400.0, 400.0], margin: float = 10.0,
+                       spacing: float = 5.0, max_height: float = 400.0, settings_3mf: str = "",
+                       qty_overrides: dict = {}, frame_w: float = 4.0, frame_h: float = 2.0,
+                       pad: float = 3.0, gap: float = 4.0, gate_w: float = 1.5, gate_h: float = 1.5,
+                       num_depth: float = 0.4, bed_limit: float = 375.0, preview_dir: str = "",
+                       application: str = "Creality_Print V7.3.3.6461 Release") -> str:
+    """流道板件生成器（高达板件式）：把数量≥2 的相同小件做成整板——矩形边框 +
+    水口连接 + 左下角舌板上阴刻构件编号（默认 0.4mm），再把板件排进 3MF（多床
+    自动扩展）并输出每床预览 PNG。数量=1 的构件跳过并记录。
+    files=STL 路径列表（数量默认从文件名 xN 后缀读取）；qty_overrides={构件号:数量}
+    覆盖文件名数量；frame_w/frame_h=板框宽/高，pad=网格与框内壁间隙，gap=零件间隙，
+    gate_w/gate_h=水口截面，num_depth=编号阴刻深度，bed_limit=单板最大边长。
+    返回板数、利用率、清单与预览路径。"""
+    return make_runner_plates_impl(files, out_3mf, bed_size, margin, spacing, max_height,
+                                   settings_3mf, qty_overrides, frame_w, frame_h, pad, gap,
+                                   gate_w, gate_h, num_depth, bed_limit, preview_dir,
+                                   application)
 
 
 if __name__ == "__main__":
