@@ -80,7 +80,7 @@ nest_library(
 
 ## 依赖与许可
 
-本项目代码以 **MIT** 发布（见 LICENSE）；第三方依赖保留各自许可：
+本项目代码以 **AGPL-3.0** 发布（见 LICENSE）；第三方依赖保留各自许可：
 platenest（AGPL-3.0，排版内核）、trimesh（MIT）、manifold3d（Apache-2.0）、
 fontTools（MIT 风格）、shapely（BSD-3）、mapbox_earcut（MIT）、
 opencv-python-headless（Apache-2.0）、numpy/scipy/networkx（BSD）、openpyxl（MIT）。
