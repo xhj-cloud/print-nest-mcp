@@ -14,6 +14,8 @@
   make_runner_plates  流道板件生成器：数量≥2 的相同小件 → 高达板件式整板
                   （矩形边框 + 水口连接 + 左下角编号舌板阴刻编号），再把板件
                   排进 3MF（多床自动扩展）；数量=1 的构件跳过并记录。
+  repair_stl      STL 非水密自动修复：诊断 + 级联修复（轻量清理 → Snap 合并 →
+                  可选体素重网格），默认输出修复副本不动原件，返回逐件报告。
   inspect_stl    单个 STL 几何体检：水密 / 尺寸 / 三角面 / 体积 / 包围盒。
 
 数量约定：文件名含 <编号>x<数量>.stl（如 1101x1.stl、911x4.stl）时数量取
@@ -29,6 +31,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import zipfile
 from typing import Optional
 
@@ -297,6 +300,106 @@ def make_runner_plates_impl(files, out_3mf="plates.3mf", bed_size=DEFAULT_BED, m
             f"跳过(数量=1): {skipped}\n失败: {failed}\n清单: {jp}\n预览: {prev}")
 
 
+def repair_stl_impl(target="", files=None, out_dir="", in_place=False,
+                    snap_tol=0.01, remesh=False, voxel_pitch=0.4,
+                    volume_warn_pct=5.0):
+    """STL 非水密自动修复: 级联修复 + 逐件报告 (不依赖 MCP 装饰器, 便于直接测试)"""
+    from mesh_fix import load_mesh, repair_mesh
+
+    paths = []
+    if files:
+        paths += [str(p) for p in files]
+    if target:
+        t = str(target)
+        if os.path.isdir(t):
+            paths += sorted(glob.glob(os.path.join(t, "**", "*.stl"), recursive=True))
+        elif os.path.exists(t):
+            paths.append(t)
+        else:
+            return f"target 不存在: {t}"
+    seen, uniq = set(), []
+    for p in paths:
+        ap = os.path.abspath(p)
+        if ap not in seen:
+            seen.add(ap)
+            uniq.append(p)
+    if out_dir:                      # 排除输出目录自身, 避免重复处理修复副本
+        skip_pref = os.path.abspath(out_dir)
+        uniq = [p for p in uniq if not os.path.abspath(p).startswith(skip_pref)]
+    if not uniq:
+        return "未指定 STL (target 文件夹或 files 列表)"
+    root_dir = os.path.dirname(os.path.abspath(uniq[0]))
+    dest_root = out_dir or os.path.join(root_dir, "repaired")
+    report, n_ok, n_fix, n_bad = [], 0, 0, 0
+    for p in uniq:
+        base = os.path.basename(p)
+        try:
+            m = load_mesh(p)
+        except Exception as e:  # noqa: BLE001
+            report.append(dict(file=base, status="加载失败", error=f"{type(e).__name__}: {e}"))
+            n_bad += 1
+            continue
+        fixed, steps, d0, d1 = repair_mesh(m, snap_tol=snap_tol, remesh=remesh,
+                                           voxel_pitch=voxel_pitch)
+        warn = ""
+        # 体积护栏仅对水密原件有意义(开放网格的有符号体积是垃圾值)
+        if d0["watertight"] and d0["volume_mm3"] > 1e-9:
+            dv = abs(d1["volume_mm3"] - d0["volume_mm3"]) / d0["volume_mm3"] * 100
+            if dv > volume_warn_pct:
+                warn = f"体积变化{dv:.1f}%>阈值{volume_warn_pct}%"
+        healthy0 = d0["watertight"] and d0["winding_consistent"]
+        full = d1["watertight"] and d1["winding_consistent"]
+        improved = (d1["boundary_edges"] < d0["boundary_edges"]
+                    or d1["nonmanifold_edges"] < d0["nonmanifold_edges"]
+                    or d1["degenerate_faces"] < d0["degenerate_faces"]
+                    or (d1["winding_consistent"] and not d0["winding_consistent"]))
+        # 写盘策略: 只有完全修复(水密+绕序一致)才写; 健康件与部分改善/未修复不落地,
+        # 避免把半坏网格或冗余副本混进排版流水线
+        writable = full and not healthy0
+        outp, status = None, ""
+        if healthy0:
+            status = "健康-跳过"
+            n_ok += 1
+        elif full:
+            status = "已修复"
+        elif improved:
+            status = "部分改善(未写盘, 需人工关注)"
+        else:
+            status = "未修复"
+        if writable:
+            if in_place:
+                bak = p + ".bak"
+                if not os.path.exists(bak):
+                    shutil.copy2(p, bak)
+                fixed.export(p)
+                outp = p
+            else:
+                rel = os.path.relpath(os.path.abspath(p), root_dir)
+                outp = os.path.join(dest_root, rel)
+                os.makedirs(os.path.dirname(outp) or ".", exist_ok=True)
+                fixed.export(outp)
+            n_fix += 1
+        elif not healthy0:
+            n_bad += 1
+        report.append(dict(file=base, status=status, steps=steps, warn=warn, out=outp,
+                           before=d0, after=d1))
+    rp = os.path.join(dest_root if not in_place else root_dir, "repair_report.json")
+    os.makedirs(os.path.dirname(rp) or ".", exist_ok=True)
+    with open(rp, "w") as f:
+        json.dump(report, f, ensure_ascii=False, indent=1)
+    lines = []
+    for r in report:
+        b, a = r["before"], r["after"]
+        lines.append(f"  {r['file']}: {r['status']} | 水密 {b['watertight']}->{a['watertight']}"
+                     f" 绕序 {b['winding_consistent']}->{a['winding_consistent']}"
+                     f" 边界边 {b['boundary_edges']}->{a['boundary_edges']}"
+                     f" 非流形边 {b['nonmanifold_edges']}->{a['nonmanifold_edges']}"
+                     + (f" | {r['warn']}" if r.get("warn") else "")
+                     + (f" | {' + '.join(r['steps'])}" if r["steps"] and r["status"] != "健康-跳过" else ""))
+    return (f"健康 {n_ok} / 已修复 {n_fix} / 部分改善或未修复或失败 {n_bad}, 共 {len(report)} 件\n"
+            + "\n".join(lines) + f"\n报告: {rp}")
+
+
 # ---------------- MCP 工具注册 ----------------
 
 
@@ -355,6 +458,21 @@ def make_runner_plates(files: list[str], out_3mf: str = "plates.3mf",
                                    settings_3mf, qty_overrides, frame_w, frame_h, pad, gap,
                                    gate_w, gate_h, num_depth, bed_limit, preview_dir,
                                    application)
+
+
+@mcp.tool()
+def repair_stl(target: str = "", files: list[str] = [], out_dir: str = "",
+               in_place: bool = False, snap_tol: float = 0.01, remesh: bool = False,
+               voxel_pitch: float = 0.4, volume_warn_pct: float = 5.0) -> str:
+    """STL 非水密自动修复：级联修复——L1 轻量清理（合并顶点/去重复面/去退化面/补洞/
+    修绕序法向），L2 按 snap_tol 栅格合并顶点闭合浮点微缝隙，L3 可选体素重网格
+    （remesh=True，几何有损，默认关）。target=文件夹（递归扫 *.stl）或单文件；
+    files=显式列表。默认把修复副本写 out_dir（缺省 <首个输入目录>/repaired，保持
+    相对结构），in_place=True 原地覆盖并留 .bak 备份；健康件与未完全修复的件不写盘
+    （部分改善只在报告里标记）。
+    返回逐件修复前后诊断（水密/绕序/边界边/非流形边/体积变化护栏）+ 步骤 + 报告 JSON。"""
+    return repair_stl_impl(target, files, out_dir, in_place, snap_tol, remesh,
+                           voxel_pitch, volume_warn_pct)
 
 
 if __name__ == "__main__":
