@@ -73,16 +73,24 @@ def repair_mesh(m, snap_tol=0.01, remesh=False, voxel_pitch=0.4):
         if _ok(d):
             return m, steps, d0, d
     if remesh:
-        try:
-            vox = m.voxelized(pitch=voxel_pitch).fill()
-            rm = vox.marching_cubes          # cached property, 非方法
-        except Exception:
-            rm = None
-        if rm is not None and len(getattr(rm, "faces", [])):
+        # 粗精度回退重试: 细 pitch 体素化/重网格失败(内存/ skimage)时逐级 x2 兜底
+        rm, used_pitch = None, None
+        for pi in (voxel_pitch, voxel_pitch * 2, voxel_pitch * 4):
+            try:
+                vox = m.voxelized(pitch=pi).fill()
+                cand = vox.marching_cubes
+            except Exception:
+                cand = None
+            if cand is not None and len(getattr(cand, "faces", [])):
+                # marching_cubes 返回体素索引空间(1单位=pitch mm), 必须变换回世界坐标
+                cand.apply_transform(vox.transform)
+                rm, used_pitch = cand, pi
+                break
+        if rm is not None:
             rm.process(validate=True)
             rm.fill_holes()
             rm.fix_normals()
-            steps.append(f"L3体素重网格(pitch={voxel_pitch}mm, 几何有损)")
+            steps.append(f"L3体素重网格(pitch={used_pitch}mm, 几何有损)")
             return rm, steps, d0, diagnose(rm)
         steps.append("L3体素重网格失败")
     return m, steps, d0, diagnose(m)

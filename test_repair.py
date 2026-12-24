@@ -55,7 +55,19 @@ print(repair_stl_impl(target=IN, out_dir=f"{IN}_out"))
 print("\n== remesh=True 兜底 ==")
 print(repair_stl_impl(files=[f"{IN}/soup.stl", f"{IN}/fin_cube.stl"],
                       out_dir=f"{IN}_out_remesh", remesh=True))
+print("\n== L3 世界坐标回归 ==")
+from mesh_fix import repair_mesh
+m = trimesh.load(f"{IN}/fin_cube.stl", force="mesh")
+rm, steps, d0, d1 = repair_mesh(m, remesh=True, voxel_pitch=0.4)
+vb = abs(rm.volume - 1000.0) / 1000.0 * 100
+ext = rm.extents
+print(f"  fin_cube(10mm盒=1000mm³+鳍片): 水密={rm.is_watertight} 体积={rm.volume:.1f}"
+      f" (偏差{vb:.1f}%) extents={np.round(ext, 2).tolist()}")
+assert d1["watertight"] and vb < 10 and ext[0] < 12 and ext[1] < 12, "L3 世界坐标回归失败"
+print("  回归通过: 体积/尺度已回到世界坐标")
+
 print("\n== 输出文件复检 ==")
-for p in sorted(glob_out := [os.path.join(r, f) for r, _, fs in os.walk(f"{IN}_out") for f in fs if f.endswith(".stl")]):
+for p in sorted([os.path.join(r, f) for r, _, fs in os.walk(f"{IN}_out")
+                 for f in fs if f.endswith(".stl")]):
     m = trimesh.load(p, force="mesh")
     print(f"  {os.path.basename(p)}: 水密={m.is_watertight} 绕序={m.is_winding_consistent} 体积={m.volume:.1f}")
